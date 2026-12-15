@@ -1,8 +1,10 @@
 # Fast exact factoring of up to 128 integers below 2^62 (make.fun bounty).
 # Small primes via one gcd with a primorial, deterministic Miller-Rabin,
-# Pollard-Brent rho with batched gcds for what is left.
+# Pollard p-1 (stage 1 in one pow, baby/giant stage 2 in C-level products),
+# then Pollard-Brent rho with batched gcds for what is left.
 import os
-from math import gcd, isqrt
+from math import gcd, isqrt, prod
+from _operator import itemgetter
 
 
 def _primes(n):
@@ -50,7 +52,108 @@ def is_prime(n):
     return True
 
 
-RSOLO = 256  # each number runs alone through the phases r = 8 .. RSOLO
+def _sieve(n):
+    s = bytearray([1]) * (n + 1)
+    s[0] = s[1] = 0
+    for i in range(2, isqrt(n) + 1):
+        if s[i]:
+            s[i * i::i] = bytes(len(range(i * i, n + 1, i)))
+    return s
+
+
+def setup(B1, B2, D):
+    s = _sieve(B2 + D)
+    E = 1
+    for p in range(2, B1 + 1):
+        if s[p]:
+            pk = p
+            while pk * p <= B1:
+                pk *= p
+            E *= pk
+    # baby residues: odd j < D/2 with gcd(j, D) == 1
+    js = [j for j in range(1, D // 2, 2) if gcd(j, D) == 1]
+    pos = {j: i for i, j in enumerate(js)}
+    nb = len(js)
+    k0 = (B1 + D // 2) // D  # first giant step whose window can hold a prime > B1
+    # primes outside (B1, B2] are masked out of the sieve first
+    s[:B1 + 1] = bytes(B1 + 1)
+    s[B2 + 1:] = bytes(len(s) - B2 - 1)
+    ij = list(enumerate(js))
+    blocks = []
+    k = max(k0, 1)
+    while k * D - D // 2 <= B2:
+        c = k * D
+        # b^(kD) == b^j catches the prime kD - j, b^(kD) == b^-j the prime kD + j
+        idx = [i for i, j in ij if s[c - j] or s[c + j]]
+        if len(idx) == 1:
+            blocks.append((k, (lambda t, i=idx[0]: (t[i],))))
+        elif idx:
+            blocks.append((k, itemgetter(*idx)))
+        k += 1
+    return E, js, blocks
+
+
+def pm1(n, E, js, blocks, D):
+    b = pow(3, E, n)
+    g = gcd(b - 1, n)
+    if g != 1:
+        return g if g != n else 0
+    # baby table b^j (odd j < D/2), then inverses
+    b2 = b * b % n
+    vals = []
+    v = b
+    jmax = js[-1]
+    want = set(js)
+    for j in range(1, jmax + 1, 2):
+        if j in want:
+            vals.append(v)
+        v = v * b2 % n
+    binv = pow(b, -1, n)
+    b2i = binv * binv % n
+    v = binv
+    i = 0
+    for j in range(1, jmax + 1, 2):
+        if j in want:
+            vals[i] += v
+            i += 1
+        v = v * b2i % n
+    # b^(kD) + b^-(kD) - (b^j + b^-j) vanishes mod p when the order of b
+    # divides kD - j or kD + j: one term covers both primes
+    bD = pow(b, D, n)
+    bDi = pow(binv, D, n)
+    kprev = blocks[0][0]
+    t = pow(bD, kprev, n)
+    ti = pow(bDi, kprev, n)
+    acc = 1
+    for k, get in blocks:
+        while kprev < k:
+            t = t * bD % n
+            ti = ti * bDi % n
+            kprev += 1
+        T = t + ti
+        a2 = prod(map(T.__sub__, get(vals))) % n
+        h = acc * a2 % n
+        if h == 0 or gcd(h, n) != 1:
+            g = gcd(acc * a2, n)
+            if g != n:
+                return g
+            g = gcd(a2, n)
+            if g != n:
+                return g
+            for w in get(vals):
+                g = gcd(T - w, n)
+                if g != 1:
+                    return g if g != n else 0
+            return 0
+        acc = h
+    return 0
+
+
+PB1, PB2, PD = 1500, 50000, 330
+PM1 = None
+
+
+RSOLO = 1024  # each number runs alone through the phases r = 8 .. RSOLO
 
 
 def brent(n, c, rstop):
@@ -166,13 +269,28 @@ def split(n, out, pend):
         split(r, out, pend)
         split(r, out, pend)
         return
+    # Fermat: two close factors show up within a couple of steps
+    a = r + 1
+    for _ in range(3):
+        b2 = a * a - n
+        b = isqrt(b2)
+        if b * b == b2:
+            split(a - b, out, pend)
+            split(a + b, out, pend)
+            return
+        a += 1
     if pend is None:
         d = rho(n)
     else:
         d, y = brent(n, 1, RSOLO)
         if d == 1:
-            pend.append((n, y, out))
-            return
+            global PM1
+            if PM1 is None:
+                PM1 = setup(PB1, PB2, PD)
+            d = pm1(n, PM1[0], PM1[1], PM1[2], PD)
+            if not d:
+                pend.append((n, y, out))
+                return
         if d == 0:
             d = rho(n, 2)
     split(d, out, pend)
