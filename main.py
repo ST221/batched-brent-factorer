@@ -93,11 +93,59 @@ def setup(B1, B2, D):
     return E, js, blocks
 
 
+BACK = None
+
+
+def back_steps(B1):
+    # stage 1 again in passes: every prime once, then the primes whose square
+    # is <= B1 once more, and so on; groups of 8 between gcd checks. Factors
+    # whose p - 1 needs fewer repeated primes complete in an earlier pass.
+    ps = [p for p in SP if p <= B1] if B1 < 1000 else _primes(B1 + 1)
+    steps = []
+    pk = 1
+    while True:
+        pk_ps = [p for p in ps if p ** (pk + 1) <= B1 * p]
+        if not pk_ps:
+            return steps
+        for i in range(0, len(pk_ps), 8):
+            grp = tuple(pk_ps[i:i + 8])
+            steps.append((prod(grp), grp))
+        pk += 1
+
+
+def pm1_back(n):
+    # stage 1 caught every prime factor of n at once: find the step that
+    # separates them. The orders of another base can end on different primes.
+    for b in (3, 5, 7):
+        for e, grp in BACK:
+            c = pow(b, e, n)
+            g = gcd(c - 1, n)
+            if g == 1:
+                b = c
+                continue
+            if g != n:
+                return g
+            for p in grp:
+                b = pow(b, p, n)
+                g = gcd(b - 1, n)
+                if g != 1:
+                    break
+            if g != n:
+                return g
+            break
+    return 0
+
+
 def pm1(n, E, js, blocks, D):
     b = pow(3, E, n)
     g = gcd(b - 1, n)
     if g != 1:
-        return g if g != n else 0
+        if g != n:
+            return g
+        global BACK
+        if BACK is None:
+            BACK = back_steps(PB1)
+        return pm1_back(n)
     # baby table b^j (odd j < D/2), then inverses
     b2 = b * b % n
     vals = []
