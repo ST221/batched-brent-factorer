@@ -17,6 +17,8 @@ Reads the one `<id>.in` file in the input directory (default `/input`) and write
 - Primes below 1,000 come out through one gcd with their product, then division only by the primes that divide it.
 - Deterministic Miller-Rabin: bases (2, 7, 61) below 4,759,123,141, (2, 13, 23, 1662803) below 1.12e12, and Sinclair's seven bases up to 2^64.
 - Perfect squares are split with `isqrt`.
+- Fermat's method for three steps catches two factors that sit close together.
+- Pollard p-1 runs before rho: stage 1 (B1 = 1,500) is a single `pow` with the product of all prime powers below B1, so it runs in C; stage 2 (to B2 = 50,000) uses baby and giant steps with D = 330, where one term b^(kD) + b^-(kD) - (b^j + b^-j) covers both primes kD - j and kD + j, and each block of terms is multiplied by `math.prod` over a `map`. It splits about half of the hard semiprimes for a fraction of rho's cost.
 - Pollard-Brent rho, 8 steps per loop pass with one reduction per four differences.
 - Hard numbers that survive a short solo run are factored together, up to four at a time, by running one rho on the product of their moduli: a value reduced mod the product is the right value mod each number, so one interpreted step advances all of them. A lane that finds its factor drops out and the modulus shrinks.
 - Hard cofactors that share a prime are split by a gcd first. Repeated inputs are factored once. Fully deterministic (fixed seeds).
