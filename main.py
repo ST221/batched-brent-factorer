@@ -1,7 +1,9 @@
 # Fast exact factoring of up to 128 integers below 2^62 (make.fun bounty).
 # Small primes via one gcd with a primorial, deterministic Miller-Rabin,
 # Pollard p-1 (stage 1 in one pow, baby/giant stage 2 in C-level products),
-# then Pollard-Brent rho with batched gcds for what is left.
+# then Pollard-Brent rho with batched gcds for what is left. Every rho walk
+# runs in groups on the product of several numbers, so one big-number step
+# advances all of them.
 import os
 from math import gcd, isqrt, prod
 from _operator import itemgetter
@@ -201,81 +203,41 @@ PB1, PB2, PD = 1500, 50000, 330
 PM1 = None
 
 
-RSOLO = 1024  # each number runs alone through the phases r = 8 .. RSOLO
-
-
-def brent(n, c, rstop):
-    # Pollard-Brent on odd composite n (not a square), phases r = 8, 16, .. rstop.
-    # Steps run 8 at a time; 4 differences are multiplied before one reduction.
-    # Returns (g, y): 1 < g < n a factor; g == 0 this c failed; g == 1 the
-    # budget ran out and y is the state at the end of phase rstop.
-    y = 2
-    q = 1
-    r = 8
-    while r <= rstop:
-        x = y
-        for _ in range(r >> 3):
-            y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n
-            y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n
-        k = 0
-        while k < r:
-            ys = y
-            for _ in range(min(16, (r - k) >> 3)):
-                y1 = (y * y + c) % n; y2 = (y1 * y1 + c) % n; y3 = (y2 * y2 + c) % n; y4 = (y3 * y3 + c) % n
-                y5 = (y4 * y4 + c) % n; y6 = (y5 * y5 + c) % n; y7 = (y6 * y6 + c) % n; y = (y7 * y7 + c) % n
-                q = q * (x - y1) * (x - y2) * (x - y3) * (x - y4) % n * (x - y5) * (x - y6) * (x - y7) * (x - y) % n
-            g = gcd(q, n)
-            if g != 1:
-                if g == n:
-                    g = 1
-                    while g == 1:
-                        ys = (ys * ys + c) % n
-                        g = gcd(x - ys, n)
-                    if g == n:
-                        return 0, 0
-                return g, 0
-            k += 128
-        r <<= 1
-    return 1, y
+RSOLO = 1024  # numbers run in groups through the phases r = 8 .. RSOLO before p-1
 
 
 def rho(n, c=1):
-    # unbounded Pollard-Brent, trying c, c+1, ..
+    # unbounded Pollard-Brent on one number, trying c, c+1, ..
     while True:
-        g, _ = brent(n, c, 1 << 70)
-        if g:
-            return g
+        res, _ = multi([n], 2, 8, 1 << 70, c)
+        if res[0]:
+            return res[0]
         c += 1
 
 
-def multi(ns, ys):
-    # Pollard-Brent (c = 1) on up to 4 hard numbers at once, run on their product:
+def multi(ns, y, r, rstop, c=1):
+    # Pollard-Brent (y -> y*y + c) on several numbers at once, run on their product M:
     # every value reduced mod M is also the right value mod each n, so one
-    # interpreted step advances all of them. Each lane enters at the end of
-    # phase RSOLO with state ys[i]. Returns a factor (or 0: retry alone) per lane.
+    # interpreted step advances all of them. y is the start state (mod M),
+    # r the first phase. Returns (res, y): res[i] is a factor of ns[i],
+    # 0 when this c failed, or -1 when phase rstop ended first (state y % n).
     M = 1
     for n in ns:
         M *= n
-    y = 0
-    for n, v in zip(ns, ys):
-        m = M // n
-        y += v * m * pow(m, -1, n)
-    y %= M
-    res = [0] * len(ns)
+    res = [-1] * len(ns)
     lanes = list(range(len(ns)))
     q = 1
-    r = RSOLO << 1
-    while lanes:
+    while lanes and r <= rstop:
         x = y
         for _ in range(r >> 3):
-            y = (y * y + 1) % M; y = (y * y + 1) % M; y = (y * y + 1) % M; y = (y * y + 1) % M
-            y = (y * y + 1) % M; y = (y * y + 1) % M; y = (y * y + 1) % M; y = (y * y + 1) % M
+            y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
+            y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
         k = 0
         while k < r:
             ys0 = y
             for _ in range(min(16, (r - k) >> 3)):
-                y1 = (y * y + 1) % M; y2 = (y1 * y1 + 1) % M; y3 = (y2 * y2 + 1) % M; y4 = (y3 * y3 + 1) % M
-                y5 = (y4 * y4 + 1) % M; y6 = (y5 * y5 + 1) % M; y7 = (y6 * y6 + 1) % M; y = (y7 * y7 + 1) % M
+                y1 = (y * y + c) % M; y2 = (y1 * y1 + c) % M; y3 = (y2 * y2 + c) % M; y4 = (y3 * y3 + c) % M
+                y5 = (y4 * y4 + c) % M; y6 = (y5 * y5 + c) % M; y7 = (y6 * y6 + c) % M; y = (y7 * y7 + c) % M
                 q = q * (x - y1) * (x - y2) * (x - y3) * (x - y4) % M * (x - y5) * (x - y6) * (x - y7) * (x - y) % M
             g = gcd(q, M)
             if g != 1:
@@ -289,7 +251,7 @@ def multi(ns, ys):
                         s = ys0 % n
                         gi = 1
                         while gi == 1:
-                            s = (s * s + 1) % n
+                            s = (s * s + c) % n
                             gi = gcd(xi - s, n)
                         if gi == n:
                             gi = 0
@@ -303,7 +265,19 @@ def multi(ns, ys):
                 q %= M
             k += 128
         r <<= 1
-    return res
+    return res, y
+
+
+def crt_state(ns, ys):
+    # one state mod the product whose residue mod each n is ys[i]
+    M = 1
+    for n in ns:
+        M *= n
+    y = 0
+    for n, v in zip(ns, ys):
+        m = M // n
+        y += v * m * pow(m, -1, n)
+    return y % M
 
 
 def split(n, out, pend):
@@ -329,20 +303,11 @@ def split(n, out, pend):
         a += 1
     if pend is None:
         d = rho(n)
+        split(d, out, None)
+        split(n // d, out, None)
     else:
-        d, y = brent(n, 1, RSOLO)
-        if d == 1:
-            global PM1
-            if PM1 is None:
-                PM1 = setup(PB1, PB2, PD)
-            d = pm1(n, PM1[0], PM1[1], PM1[2], PD)
-            if not d:
-                pend.append((n, y, out))
-                return
-        if d == 0:
-            d = rho(n, 2)
-    split(d, out, pend)
-    split(n // d, out, pend)
+        # queued: early() runs it together with other composites
+        pend.append((n, out))
 
 
 def factor(x, pend):
@@ -366,6 +331,32 @@ def factor(x, pend):
     return out, big
 
 
+def early(work, pend):
+    # composites in groups of K run together through the phases 8 .. RSOLO
+    # (one big-number step advances K walks); survivors try p-1 and then
+    # wait in pend, with their state, for the long batches of finish().
+    global PM1
+    while work:
+        grp = work[-K:]
+        del work[-K:]
+        res, y = multi([n for n, _ in grp], 2, 8, RSOLO)
+        for (n, out), d in zip(grp, res):
+            if d < 0:
+                if PM1 is None:
+                    PM1 = setup(PB1, PB2, PD)
+                d = pm1(n, PM1[0], PM1[1], PM1[2], PD)
+                if not d:
+                    pend.append((n, y % n, out))
+                    continue
+            if d == 0:
+                d = rho(n, 2)
+            split(d, out, work)
+            split(n // d, out, work)
+
+
+K = 4
+
+
 def finish(pend):
     # hard cofactors: shared factors first, then batches of 4
     byn = {}
@@ -384,7 +375,8 @@ def finish(pend):
     rest = [n for n in ns if n not in found]
     for s in range(0, len(rest), 4):
         grp = rest[s:s + 4]
-        for n, d in zip(grp, multi(grp, [byn[n][0] for n in grp])):
+        res, _ = multi(grp, crt_state(grp, [byn[n][0] for n in grp]), RSOLO << 1, 1 << 70)
+        for n, d in zip(grp, res):
             found[n] = d or rho(n, 2)
     for n in ns:
         d = found[n]
@@ -401,13 +393,16 @@ def main():
         toks = f.read().split()
     n = int(toks[0])
     xs = [int(t) for t in toks[1:n + 1]]
-    pend = []
+    work = []
     memo = {}
     for x in xs:
         if x not in memo:
-            memo[x] = factor(x, pend)
-    if pend:
-        finish(pend)
+            memo[x] = factor(x, work)
+    if work:
+        pend = []
+        early(work, pend)
+        if pend:
+            finish(pend)
     res = {}
     for x, (small, big) in memo.items():
         big.sort()
